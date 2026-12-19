@@ -1,7 +1,8 @@
 // Ember Archipelago Post — main loop, sortie flow, economy, feats.
 // 12 sorties / 24 objectives / 4 aircraft / 18 refits / 20 feats /
 // 7 islands / 5 airfields / 3 storm fronts / 8 gauges, all live systems:
-// fuel decisions, per-part damage, scored landings, PAPI/ILS, stall.
+// fuel decisions, per-part damage, scored landings, PAPI/ILS, stall,
+// terrain profile, wind drift and wingtip vapour in hard turns.
 
 import { AIRFIELDS_5, STORM_FRONTS_3, terrainHeightAt, nearestAirfield } from "./world-7-islands-5-airfields-3-storms.js";
 import { SORTIES_12, OBJECTIVES_TOTAL_24, sortieById } from "./data-missions-12-sorties-24-objectives.js";
@@ -328,15 +329,17 @@ function poseForScreenshot(mode) {
   game.completed = new Set([1, 2, 3, 5]);
   if (mode === "cover" || mode === "board" || mode === "hangar") {
     startSortie(SORTIES_12[0], true);
-    state.x = -850; state.z = 40; state.y = 242;
-    state.heading = 98 * Math.PI / 180;
-    state.pitch = 0.03; state.roll = -0.10;
+    // Banking east over the home island: harbour ring ahead-left, town
+    // ahead-right, Emberhome strip low on the right, vapour off the tips.
+    state.x = -465; state.z = -30; state.y = 208;
+    state.heading = 91 * Math.PI / 180;
+    state.pitch = 0.02; state.roll = -0.30;
     state.speed = 54; state.throttle = 0.68;
     state.fuel = stats.fuelCap * 0.41;
     state.damage = { engine: 9, wing: 18, tail: 6, gear: 12, hull: 14 };
     game.elapsed = 137;
     game.palette = "sunset";
-    radio("Tower: harbour ring ahead-left, runway right, wind 240/8.", 30);
+    radio("Tower: harbour ring ahead-left, town right, wind 240/8.", 30);
     if (mode === "board") { game.screen = "board"; game.selectedSortie = 7; }
     if (mode === "hangar") {
       game.screen = "hangar";
@@ -350,11 +353,16 @@ function poseForScreenshot(mode) {
     game.objectiveIndex = 1; // landing at Saltmarsh in the front
     const field = AIRFIELDS_5[2];
     const rad = field.headingDeg * Math.PI / 180;
-    state.x = field.x - Math.sin(rad) * 980;
-    state.z = field.z + Math.cos(rad) * 980;
-    state.y = field.elev + 58;
-    state.heading = rad;
-    state.pitch = -0.045; state.roll = 0.07;
+    // On the 3-degree path, slightly right of centreline so the whole
+    // strip, threshold bar and approach-light gantry lie diagonally in
+    // frame through the rain instead of hiding behind the nose.
+    const alongFromCentre = -(field.length / 2 + 520);
+    const crossOffset = 70;
+    state.x = field.x + Math.sin(rad) * alongFromCentre + Math.cos(rad) * crossOffset;
+    state.z = field.z - Math.cos(rad) * alongFromCentre + Math.sin(rad) * crossOffset;
+    state.y = field.elev + 30;
+    state.heading = rad - 0.06;
+    state.pitch = -0.04; state.roll = -0.08;
     state.speed = 43; state.throttle = 0.52;
     state.fuel = stats.fuelCap * 0.24;
     state.damage = { engine: 22, wing: 31, tail: 14, gear: 8, hull: 19 };
@@ -471,14 +479,38 @@ function frame(now) {
     game.particles.push({ x: state.x, y: state.y + 1, z: state.z,
       vx: 0, vy: 3, vz: 0, life: 1.4, col: [0.16, 0.15, 0.15], size: 2.2, emissive: 0 });
   }
+  // Wingtip vapour in hard turns and propwash spray on wet runways:
+  // the air itself becomes visible when the wing is working.
+  if (!state.onGround && Math.abs(state.roll) > 0.42 && state.speed > 34) {
+    const rx = Math.cos(state.heading), rz = Math.sin(state.heading);
+    for (const side of [-1, 1]) {
+      game.particles.push({
+        x: state.x + rx * side * aircraft.wingSpan * 0.48,
+        y: state.y + 0.4 - Math.abs(state.roll) * side * 2.2,
+        z: state.z + rz * side * aircraft.wingSpan * 0.48,
+        vx: -Math.sin(state.heading) * 6, vy: 0.6, vz: Math.cos(state.heading) * 6,
+        life: 0.38, col: [0.94, 0.96, 0.98], size: 0.40, emissive: 0.30, puff: true,
+      });
+    }
+    if (game.particles.length > 520) game.particles.splice(0, game.particles.length - 520);
+  }
+  if (state.onGround && state.speed > 26 && game.palette === "storm") {
+    game.particles.push({ x: state.x, y: state.y - 1.6, z: state.z,
+      vx: -Math.sin(state.heading) * 9, vy: 2.4, vz: Math.cos(state.heading) * 9,
+      life: 0.55, col: [0.82, 0.88, 0.94], size: 1.7, emissive: 0.2 });
+  }
 
   audio.update(state, dt, { stall: state.stalled, fuel: fuelPercent(state) < 15 && !state.onGround });
 
   // ---- draw ----
   const ringObjective = objective && (objective.type === "ring" || objective.type === "storm-ring")
-    ? { x: objective.x, z: objective.z, alt: objective.alt,
+    ? { x: objective.x, z: objective.z, alt: objective.alt, scale: 1,
         heading: Math.atan2(objective.x - state.x, -(objective.z - state.z)) }
-    : objective ? { x: objective.x, z: objective.z, alt: Math.max(objective.alt, 90), heading: state.heading }
+    : objective ? { x: objective.x, z: objective.z,
+        // Non-ring objectives get a smaller marker hoop so a landing
+        // target never masquerades as a full-size gate over the strip.
+        alt: objective.type === "land" ? objective.alt + 46 : Math.max(objective.alt, 90),
+        scale: objective.type === "land" ? 0.36 : 0.55, heading: state.heading }
     : null;
   if (renderer) {
     renderer.draw({
@@ -492,6 +524,9 @@ function frame(now) {
   const near = nearestAirfield(state.x, state.z);
   const approachField = bestApproachField(state, objective, stats);
   const approach = approachField ? approachGuidance(state, approachField, stats) : null;
+  const windKt = Math.hypot(env.windX, env.windZ) * 1.944;
+  let windDir = Math.atan2(-env.windX, env.windZ) * 180 / Math.PI;
+  windDir = ((windDir % 360) + 360) % 360;
   drawFlightHUD(hud, w, h, {
     state, stats, sortie: game.sortie, objectiveIndex: game.objectiveIndex,
     fuelPct: fuelPercent(state), enduranceMin: fuelEnduranceMinutes(state, stats),
@@ -502,7 +537,10 @@ function frame(now) {
     approach: approach && approach.live ? approach : null,
     inStorm: env.storm > 0.22,
     storms: game.storms,
+    windDir, windKt,
+    boardOpen: game.screen === "board" || game.screen === "hangar",
     targetPos: objective ? { x: objective.x, z: objective.z } : null,
+    targetAlt: objective ? objective.alt : null,
   });
   if (game.screen === "board") {
     drawMissionBoard(hud, w, h, { sorties: SORTIES_12, selected: game.selectedSortie, completed: game.completed });
