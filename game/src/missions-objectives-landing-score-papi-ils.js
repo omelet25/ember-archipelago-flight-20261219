@@ -1,6 +1,7 @@
 // Sortie logic: objective completion for rings, drops, rescues, photos,
 // beacons and scored landings; PAPI/ILS approach guidance; landing score
-// from sink rate, centreline, speed and touchdown zone.
+// from sink rate, centreline, speed and touchdown zone. Ring completion
+// radius matches the visible double hoop (88 m outer, 68 m inner).
 
 import { AIRFIELDS_5, runwayLocal, nearestAirfield } from "./world-7-islands-5-airfields-3-storms.js";
 
@@ -20,7 +21,8 @@ export function checkObjective(objective, state, ctx) {
   switch (objective.type) {
     case "ring":
     case "storm-ring":
-      return horizontal < 58 && vertical < 58 ? "complete" : null;
+      // Matches the visible gate: outer hoop radius 88 m, inner hoop 68 m.
+      return horizontal < 76 && vertical < 76 ? "complete" : null;
     case "beacon":
       return horizontal < 150 && state.y < objective.alt + 130 ? "complete" : null;
     case "photo":
