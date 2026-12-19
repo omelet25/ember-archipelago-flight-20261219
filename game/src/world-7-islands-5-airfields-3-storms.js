@@ -1,6 +1,8 @@
 // Ember Archipelago world data: 7 islands, 5 airfields, 3 storm fronts.
 // Height field is analytic fBm over island bumps, shared by the WebGL2
 // terrain mesh and by flight physics, so what you see is what you hit.
+// Airfield shelves and cleared approach funnels are graded into the same
+// height field, keeping every final approach obstacle-free.
 
 export const WORLD = {
   name: "Ember Archipelago",
@@ -90,6 +92,23 @@ export function terrainHeightAt(x, z) {
       const t = Math.min(1, Math.max(0, (d - field.length * 0.42) / (shelf - field.length * 0.42)));
       const blend = t * t * (3 - 2 * t);
       h = field.elev * (1 - blend) + h * blend;
+    }
+    // Cleared approach funnel: terrain on the extended centreline before
+    // the threshold is graded below the 3-degree glidepath, the way real
+    // fields clear obstacles, so the strip stays visible on final in
+    // rain and the PAPI path is flyable without a hill in the way.
+    const rad = field.headingDeg * Math.PI / 180;
+    const fx = Math.sin(rad), fz = -Math.cos(rad);
+    const rx = Math.cos(rad), rz = Math.sin(rad);
+    const along = dx * fx + dz * fz + field.length / 2; // 0 at threshold
+    const cross = dx * rx + dz * rz;
+    if (along > -1500 && along < 60 && Math.abs(cross) < 340) {
+      const ceiling = field.elev + Math.max(0, -along) * 0.038 + Math.abs(cross) * 0.10;
+      if (h > ceiling) {
+        const t = Math.min(1, Math.max(0, (Math.abs(cross) - 130) / 210));
+        const blend = t * t * (3 - 2 * t);
+        h = ceiling * (1 - blend) + h * blend;
+      }
     }
   }
   return h;
