@@ -1,7 +1,10 @@
 // Flight model: lift/stall, throttle discipline, fuel burn, per-part
 // damage (engine, wing, tail, gear, hull) and ground handling. Arcade in
 // numbers, honest in consequences: slow + nose-high stalls, heavy throttle
-// burns fuel, hard arrivals bend specific parts.
+// burns fuel, hard arrivals bend specific parts. The approach regime is
+// tuned so a stabilised final at approach throttle holds its speed, the
+// flare answers promptly, and ground effect cushions the last metres
+// instead of the speed bleeding away into a heavy sink.
 
 import { terrainHeightAt } from "./world-7-islands-5-airfields-3-storms.js";
 
@@ -61,9 +64,12 @@ export function stepFlightModel(state, input, dt, stats, env) {
   if (state.leakRate > 0) state.fuel = Math.max(0, state.fuel - state.leakRate * dt);
 
   // Speed seeks a throttle/pitch equilibrium; diving gains, climbing bleeds.
-  const gearDrag = state.gearDown && !state.onGround ? 7 : 0;
-  const equilibrium = (6 + thrust * (stats.maxSpeed - 6)) - Math.sin(state.pitch) * 46 - gearDrag;
-  const accel = (equilibrium - state.speed) * (state.onGround ? 0.55 : 0.32);
+  // Gear drag is modest and the pitch bleed gentle, so approach throttle
+  // (about 40%) holds approach speed on final instead of decaying to the
+  // stall, and the flare does not instantly trade all the speed away.
+  const gearDrag = state.gearDown && !state.onGround ? 3.5 : 0;
+  const equilibrium = (10 + thrust * (stats.maxSpeed - 10)) - Math.sin(state.pitch) * 24 - gearDrag;
+  const accel = (equilibrium - state.speed) * (state.onGround ? 0.55 : 0.30);
   state.speed = Math.max(0, state.speed + accel * dt);
   if (input.brake && state.onGround) {
     state.speed = Math.max(0, state.speed - 14 * stats.brakePower * dt);
@@ -86,7 +92,10 @@ export function stepFlightModel(state, input, dt, stats, env) {
   }
 
   if (!state.onGround || state.speed > stats.stallSpeed * 0.8) {
-    state.pitch += input.pitch * 0.62 * authority * tailHealth * dt;
+    // Extra pitch authority with the gear down: the flare must answer at
+    // approach speed even as the wing gets slow.
+    const flareBoost = state.gearDown && !state.onGround ? 1.35 : 1;
+    state.pitch += input.pitch * 0.62 * authority * flareBoost * tailHealth * dt;
     state.pitch -= state.pitch * 0.22 * dt;      // gentle pitch stability
     state.pitch = Math.max(-0.62, Math.min(0.55, state.pitch));
   }
@@ -99,16 +108,28 @@ export function stepFlightModel(state, input, dt, stats, env) {
     state.heading += input.roll * 0.35 * dt;     // nose-wheel steering
   }
 
-  // Vertical speed from pitch and lift; stalled or slow means sinking.
-  const liftFactor = Math.min(1.25, (state.speed / stats.cruise) ** 2 * 1.35) * wingHealth;
+  // Vertical speed from pitch and lift; stalled or slow means sinking,
+  // but the sink builds progressively rather than arriving all at once.
+  const liftFactor = Math.min(1.30, 0.25 + (state.speed / stats.cruise) ** 2 * 1.15) * wingHealth;
   let targetV = Math.sin(state.pitch) * state.speed * liftFactor;
-  if (state.stalled) targetV = -9 - state.stallTime * 2;
-  else if (liftFactor < 0.55) targetV -= (0.55 - liftFactor) * 16;
+  if (state.stalled) targetV = Math.max(-9.5, -6.8 - state.stallTime * 1.0);
+  else if (liftFactor < 0.52) targetV -= (0.52 - liftFactor) * 11;
   targetV += env.turbulence || 0;
-  state.vspeed += (targetV - state.vspeed) * Math.min(1, 2.6 * dt);
 
   const fx = Math.sin(state.heading), fz = -Math.cos(state.heading);
   const groundY = terrainHeightAt(state.x, state.z);
+  // Ground effect: inside a wingspan of the surface the cushion of air
+  // under the wing checks the sink, so a flared arrival floats the last
+  // metres instead of dropping in. It does not save a stalled arrival.
+  if (!state.onGround && targetV < 0) {
+    const agl = state.y - Math.max(groundY, 0);
+    if (agl < 24) {
+      const t = Math.max(0, agl) / 24;
+      targetV *= state.stalled ? 0.72 + 0.28 * t : 0.45 + 0.55 * t;
+    }
+  }
+  // Prompt vertical response so pitch inputs show in the sink at once.
+  state.vspeed += (targetV - state.vspeed) * Math.min(1, 3.4 * dt);
   const gearHeight = state.gearDown ? 2.2 : 1.1;
 
   if (state.onGround) {
